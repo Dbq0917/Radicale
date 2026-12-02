@@ -26,7 +26,6 @@ from typing import Iterable, Iterator, Optional, Tuple
 import radicale.item as radicale_item
 from radicale import pathutils
 from radicale.log import logger
-from radicale.storage import multifilesystem
 from radicale.storage.multifilesystem.base import CollectionBase
 from radicale.storage.multifilesystem.cache import CollectionPartCache
 from radicale.storage.multifilesystem.lock import CollectionPartLock
@@ -34,13 +33,6 @@ from radicale.storage.multifilesystem.lock import CollectionPartLock
 
 class CollectionPartGet(CollectionPartCache, CollectionPartLock,
                         CollectionBase):
-
-    _item_cache_cleaned: bool
-
-    def __init__(self, storage_: "multifilesystem.Storage", path: str,
-                 filesystem_path: Optional[str] = None) -> None:
-        super().__init__(storage_, path, filesystem_path)
-        self._item_cache_cleaned = False
 
     def _list(self) -> Iterator[str]:
         with os.scandir(self._filesystem_path) as entries:
@@ -155,14 +147,12 @@ class CollectionPartGet(CollectionPartCache, CollectionPartLock,
                         else:
                             raise RuntimeError("Failed to load item %r in %r: %s" %
                                                (href, self.path, e)) from e
-                    # Clean cache entries once after the data in the file
-                    # system was edited externally.
-                    if not self._item_cache_cleaned:
-                        self._item_cache_cleaned = True
-                        self._clean_item_cache()
         else:
             if self._storage._debug_cache_actions is True:
                 logger.debug("Item cache hit    for: %r", path)
+        # Clean orphaned cache entries lazily, limited by the marker file
+        # to one scan per interval. Runs on cache hits, too.
+        self._clean_item_cache_lazy()
         last_modified = time.strftime(
             "%a, %d %b %Y %H:%M:%S GMT",
             time.gmtime(item_stat.st_mtime if item_stat is not None

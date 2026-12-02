@@ -33,8 +33,18 @@ CacheContent = NamedTuple("CacheContent", [
     ("uid", str), ("etag", str), ("text", str), ("name", str), ("tag", str),
     ("start", int), ("end", int)])
 
+# Interval in seconds between scans of the item cache for orphaned entries.
+# The scan is lazy: it runs when the marker file in the item cache folder is
+# missing (collections that predate the marker) or older than this interval.
+ITEM_CACHE_CLEANUP_INTERVAL: int = 86400
+
 
 class CollectionPartCache(CollectionBase):
+
+    # Per-instance memo: the lazy cleanup runs at most once per
+    # collection instance (i.e. per request). The marker file in the
+    # item cache folder remains the source of truth across requests.
+    _item_cache_cleaned: bool = False
 
     def _clean_cache(self, folder: str, names: Iterable[str],
                      max_age: int = 0) -> None:
@@ -129,3 +139,39 @@ class CollectionPartCache(CollectionBase):
             names = [e.name for e in entries if not
                      os.path.isfile(os.path.join(self._filesystem_path, e.name))]
         self._clean_cache(cache_folder, names)
+
+    def _clean_item_cache_lazy(self) -> None:
+        """Clean orphaned item cache entries at most once per interval.
+
+        The marker file in the item cache folder records when the last
+        scan ran. A missing marker means the collection was never
+        scanned (e.g. it predates the marker), so the cache is scanned
+        once and the marker is created. Only the marker is stat'ed, no
+        file is read on a cache hit.
+        """
+        if self._item_cache_cleaned:
+            return
+        self._item_cache_cleaned = True
+        cache_folder = self._storage._get_collection_cache_subfolder(self._filesystem_path, ".Radicale.cache", "item")
+        marker_path = os.path.join(cache_folder, ".Radicale.item-cache-cleanup")
+        try:
+            try:
+                marker_mtime = os.path.getmtime(marker_path)
+            except FileNotFoundError:
+                # Never scanned (e.g. the collection predates the
+                # marker).
+                marker_mtime = 0
+            if time.time() - marker_mtime < ITEM_CACHE_CLEANUP_INTERVAL:
+                return
+            if os.path.isdir(cache_folder):
+                self._clean_item_cache()
+            # Race: Other processes might have created and locked the
+            # file.
+            with self._atomic_write(marker_path, "w"):  # type: ignore
+                pass
+        except (OSError, RuntimeError) as e:
+            # Housekeeping must not fail the request: the cache folder
+            # may have vanished concurrently or the cache file system
+            # may be read-only or full. The next request retries.
+            logger.debug("Item cache cleanup failed in %r: %s",
+                         self.path, e)

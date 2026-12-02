@@ -143,6 +143,24 @@ class TestMultiFileSystem(BaseTest):
         assert answer1 == answer2
         assert os.path.exists(os.path.join(cache_folder, "event1.ics"))
 
+    def test_item_cache_cleanup_marker_not_expired(self) -> None:
+        """A fresh cleanup marker prevents a rescan on a cache hit."""
+        self.mkcalendar("/calendar.ics/")
+        event = get_file_content("event1.ics")
+        path = "/calendar.ics/event1.ics"
+        self.put(path, event)
+        self.get(path)
+        cache_folder = os.path.join(self.colpath, "collection-root",
+                                    "calendar.ics", ".Radicale.cache", "item")
+        marker = os.path.join(cache_folder, ".Radicale.item-cache-cleanup")
+        assert os.path.exists(marker)
+        # An orphaned cache entry planted after the last scan is not
+        # cleaned while the marker has not expired.
+        orphan = os.path.join(cache_folder, "orphan.ics")
+        shutil.copy(os.path.join(cache_folder, "event1.ics"), orphan)
+        self.get(path)
+        assert os.path.exists(orphan)
+
     def test_put_items_multiple(self) -> None:
         """Upload 2 items to calendar, check that collection inode number stays."""
         self.configure({"logging": {"response_content_on_debug": "False",
